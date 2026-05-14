@@ -3,8 +3,10 @@ import sys
 import json
 import base64
 import os
+import time
 from openai import OpenAI
 from dotenv import load_dotenv
+from rag import retrieve_gimp_api_context
 
 # Load .env file from project root
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"))
@@ -14,6 +16,38 @@ if not api_key or api_key == "your-key-here":
     raise RuntimeError("OPENAI_API_KEY is not set. Add it to the project .env file.")
 
 client = OpenAI(api_key=api_key)
+
+TRANSIENT_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
+
+def is_retryable_openai_error(exc):
+    status_code = getattr(exc, "status_code", None)
+    if status_code in TRANSIENT_STATUS_CODES:
+        return True
+
+    name = exc.__class__.__name__.lower()
+    return any(
+        marker in name
+        for marker in ("connection", "internalserver", "rate", "timeout")
+    )
+
+def create_chat_completion_with_retries(label, **kwargs):
+    max_attempts = int(os.environ.get("OPENAI_MAX_RETRIES", "3"))
+    base_delay = float(os.environ.get("OPENAI_RETRY_BASE_SECONDS", "1.0"))
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            if attempt == max_attempts or not is_retryable_openai_error(exc):
+                raise
+
+            delay = base_delay * (2 ** (attempt - 1))
+            print(
+                f"[{label}] OpenAI error on attempt {attempt}/{max_attempts}: "
+                f"{exc}. Retrying in {delay:.1f}s...",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
 
 def parse_json_response(raw):
     raw = raw.strip()
@@ -32,10 +66,15 @@ def call_planner(image_path, instruction, prev_diagnosis=None):
     diagnosis_text = ""
     if prev_diagnosis:
         diagnosis_text = f"\nPrevious attempt failed. Diagnosis: {prev_diagnosis}\nAdjust your plan accordingly."
+    rag_query = f"{instruction}\n{prev_diagnosis or ''}"
+    gimp_api_context = retrieve_gimp_api_context(rag_query)
 
     prompt = f"""You are an image editing planner.
 You will receive an image and a natural language editing instruction.
 Output a structured JSON plan for editing the image using GIMP.
+
+GIMP API CONTEXT:
+{gimp_api_context}
 
 IMPORTANT RECOLOR CONVENTIONS:
 - hue_shift is used by the executor as warmth/coolness strength, not literal hue rotation
@@ -44,7 +83,9 @@ IMPORTANT RECOLOR CONVENTIONS:
 - For making an image WARMER: use POSITIVE hue_shift between +20 and +60
 - For making an image COOLER: use NEGATIVE hue_shift between -20 and -60
 - Prefer small saturation/lightness changes; do not recolor white or near-white background areas
-- "op" must be ONLY "recolor" because the current GIMP executor only supports recoloring
+- If a previous attempt tinted the background, reduce the absolute hue_shift and keep saturation_change and lightness_change at 0.0
+- "op" must be ONLY "recolor" or "brightness_contrast"; never invent other op types
+- Use "brightness_contrast" for prompts about brightening, darkening, or contrast
     
 
 Instruction: {instruction}
@@ -52,7 +93,7 @@ Instruction: {instruction}
 
 Output ONLY a valid JSON object:
 {{
-  "op": "recolor",
+  "op": "recolor" | "brightness_contrast",
   "referent": "the object to edit",
   "cot": "your reasoning",
   "edit_params": {{
@@ -60,7 +101,9 @@ Output ONLY a valid JSON object:
     "saturation_change": 0.0,
     "lightness_change": 0.0,
     "red_adjustment": 0.0,
-    "yellow_adjustment": 0.0
+    "yellow_adjustment": 0.0,
+    "brightness": 0.0,
+    "contrast": 0.0
   }},
   "verify_questions": [
     "yes/no question about whether edit succeeded",
@@ -69,7 +112,8 @@ Output ONLY a valid JSON object:
 }}
 Output ONLY the JSON, no other text."""
 
-    response = client.chat.completions.create(
+    response = create_chat_completion_with_retries(
+        "PLANNER",
         model="gpt-4o",
         messages=[{
             "role": "user",
@@ -79,7 +123,8 @@ Output ONLY the JSON, no other text."""
                 {"type": "text", "text": prompt}
             ]
         }],
-        max_tokens=500
+        max_tokens=500,
+        timeout=60,
     )
     raw = response.choices[0].message.content.strip()
     return parse_json_response(raw)
@@ -108,7 +153,8 @@ Output ONLY valid JSON:
 passed must be true only if ALL answers are yes.
 Output ONLY the JSON, no other text."""
 
-    response = client.chat.completions.create(
+    response = create_chat_completion_with_retries(
+        "CRITIC",
         model="gpt-4o",
         messages=[{
             "role": "user",
@@ -120,7 +166,8 @@ Output ONLY the JSON, no other text."""
                 {"type": "text", "text": prompt}
             ]
         }],
-        max_tokens=300
+        max_tokens=300,
+        timeout=60,
     )
     raw = response.choices[0].message.content.strip()
     return parse_json_response(raw)

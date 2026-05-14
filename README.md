@@ -2,7 +2,7 @@
 
 AgentEdit is a GIMP 3 plugin that edits an open image from a natural-language prompt. It uses an OpenAI planner to create an edit plan, applies the edit in GIMP, then uses an OpenAI critic to verify the result and retry if needed.
 
-Current support is focused on recoloring edits such as making an image warmer/cooler, changing saturation, and adjusting lightness while preserving white backgrounds when possible.
+Current support is focused on recoloring edits such as making an image warmer/cooler, changing saturation, adjusting lightness, and basic brightness/contrast changes.
 
 ## Requirements
 
@@ -66,12 +66,40 @@ Outputs are saved to `results/outputs/original.png` and `results/outputs/edited.
 
 - `gimp-plugin/agent_edit/agent_edit.py`: GIMP plugin UI and edit executor.
 - `agent/agent_script.py`: planner and critic calls to OpenAI.
+- `agent/rag.py`: lightweight local retrieval over curated GIMP API notes.
+- `docs/gimp-api/`: GIMP API notes used by the planner.
 - `setup.bat` / `setup.sh`: local setup helpers.
 - `.env.example`: required environment variables.
+
+## RAG Docs
+
+Planner RAG reads markdown files recursively from `docs/gimp-api/`.
+
+- `docs/gimp-api/*.md`: curated project notes for supported operations.
+- `docs/gimp-api/website/`: downloaded official GIMP API pages.
+
+Refresh official website docs:
+
+```sh
+python tools/ingest_gimp_docs.py
+```
+
+Add extra GIMP API pages:
+
+```sh
+python tools/ingest_gimp_docs.py "https://developer.gimp.org/api/3.0/libgimp/path/to/page.html"
+```
+
+To add a new executable edit type:
+
+1. Add a short GIMP API note in `docs/gimp-api/`.
+2. Update the planner schema in `agent/agent_script.py`.
+3. Add a matching safe executor branch in `gimp-plugin/agent_edit/agent_edit.py`.
+4. Test the prompt in GIMP.
 
 ## Notes for Development
 
 - `.env` is ignored by git; do not commit API keys.
-- The plugin currently supports `recolor` only.
+- The plugin currently supports `recolor` and `brightness_contrast`.
 - Object removal, masking, inpainting, and adding new objects are not implemented yet.
 - If the plugin cannot find the project, check `agentdit_debug.txt` in your system temp directory.

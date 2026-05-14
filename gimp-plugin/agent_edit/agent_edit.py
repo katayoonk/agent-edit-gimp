@@ -176,10 +176,9 @@ def apply_color_balance(layer, strength):
     amount = max(-100.0, min(100.0, strength))
     applied = False
 
-    # Positive cyan-red adds red; negative yellow-blue adds yellow. Apply the
-    # strongest shift to ink-heavy shadows/midtones and only a small shift to
-    # highlights so white paper is mostly preserved.
-    for transfer_mode, scale in ((0, 0.65), (1, 1.0), (2, 0.15)):
+    # Positive cyan-red adds red; negative yellow-blue adds yellow. Avoid
+    # highlights so white or near-white paper does not pick up a color cast.
+    for transfer_mode, scale in ((0, 0.85), (1, 0.65)):
         applied = run_pdb_procedure('gimp-drawable-color-balance', {
             'drawable': layer,
             'transfer-mode': transfer_mode,
@@ -225,6 +224,9 @@ def apply_warmth(layer, hue_shift, red_adj, yellow_adj):
         print("[EXECUTOR] Applied fallback curves")
     else:
         print("[EXECUTOR] No warmth operation was applied")
+
+def clamp(value, minimum=-100.0, maximum=100.0):
+    return max(minimum, min(maximum, value))
 
 def call_planner(image_path, instruction, prev_diagnosis=None):
     if not os.path.exists(AGENT_SCRIPT):
@@ -287,8 +289,24 @@ def execute_plan(plan, image):
         return True
 
     elif op == "remove":
-        print("[EXECUTOR] Unsupported op: remove. Current plugin supports recolor only.")
+        print("[EXECUTOR] Unsupported op: remove. Current plugin supports recolor and brightness_contrast.")
         return False
+
+    elif op == "brightness_contrast":
+        brightness = clamp(float(params.get("brightness", 0.0)))
+        contrast = clamp(float(params.get("contrast", 0.0)))
+        print(f"[EXECUTOR] brightness={brightness} contrast={contrast}")
+        ok = run_pdb_procedure('gimp-drawable-brightness-contrast', {
+            'drawable': layer,
+            'brightness': brightness,
+            'contrast': contrast,
+        })
+        if not ok:
+            print("[EXECUTOR] Brightness/contrast operation failed")
+            return False
+
+        Gimp.displays_flush()
+        return True
 
     print(f"[EXECUTOR] Unknown op: {op}")
     return False
