@@ -4,7 +4,7 @@ These notes are useful context for future work, but the executor should not run 
 
 Supported operation: `unsupported`
 
-Use `unsupported` when the user asks for an edit that is not covered by `recolor`, `brightness_contrast`, `rotate`, or `flip`.
+Use `unsupported` when the user asks for an edit that is not covered by `recolor`, `brightness_contrast`, `rotate`, `flip`, `grayscale`, or `blur`.
 
 Unsupported examples:
 
@@ -16,6 +16,7 @@ Unsupported examples:
 - replace text
 - inpaint missing pixels
 - apply masks or selections
+- sharpen the image
 
 For unsupported requests, return a reason and supported alternatives instead of pretending the edit can be done.
 

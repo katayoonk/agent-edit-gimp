@@ -15,9 +15,14 @@ DEFAULT_URLS = [
     "https://developer.gimp.org/api/3.0/libgimp/method.Drawable.brightness_contrast.html",
     "https://developer.gimp.org/api/3.0/libgimp/method.Drawable.color_balance.html",
     "https://developer.gimp.org/api/3.0/libgimp/method.Drawable.curves_explicit.html",
+    "https://developer.gimp.org/api/3.0/libgimp/method.Drawable.desaturate.html",
     "https://developer.gimp.org/api/3.0/libgimp/method.Drawable.hue_saturation.html",
+    "https://developer.gimp.org/api/3.0/libgimp/ctor.DrawableFilter.new.html",
+    "https://developer.gimp.org/api/3.0/libgimp/method.Drawable.merge_filter.html",
     "https://developer.gimp.org/api/3.0/libgimp/method.Image.flip.html",
     "https://developer.gimp.org/api/3.0/libgimp/method.Image.rotate.html",
+    "https://developer.gimp.org/resource/writing-a-plug-in/tutorial-gegl-ops/",
+    "https://www.gegl.org/operations/gegl-gaussian-blur.html",
 ]
 
 

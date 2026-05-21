@@ -12,11 +12,19 @@ STOP_WORDS = {
     "to", "with",
 }
 ALIASES = {
+    "black": ["grayscale", "desaturate"],
+    "blur": ["blurred", "gaussian", "soften"],
+    "blurred": ["blur", "gaussian", "soften"],
+    "blurry": ["blur", "gaussian", "soften"],
     "brighten": ["brightness", "bright"],
     "brighter": ["brightness", "bright"],
     "cooler": ["cool", "coolness", "blue", "cyan", "recolor"],
     "contrast": ["contrast", "brightness_contrast"],
     "darker": ["brightness", "dark"],
+    "desaturate": ["grayscale", "black"],
+    "grayscale": ["desaturate", "black"],
+    "soften": ["blur", "gaussian"],
+    "softer": ["blur", "gaussian", "soften"],
     "warmer": ["warm", "warmth", "red", "yellow", "recolor"],
 }
 

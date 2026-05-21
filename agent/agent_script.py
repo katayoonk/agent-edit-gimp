@@ -66,6 +66,8 @@ SUPPORTED_ALTERNATIVES = [
     "rotate the image 90 degrees clockwise",
     "rotate the image 180 degrees",
     "flip the image horizontally",
+    "make the image black and white",
+    "blur the image slightly",
 ]
 
 PARAM_SPECS = {
@@ -79,6 +81,10 @@ PARAM_SPECS = {
     "brightness_contrast": {
         "brightness": (-1.0, 1.0, 0.0),
         "contrast": (-1.0, 1.0, 0.0),
+    },
+    "grayscale": {},
+    "blur": {
+        "radius": (0.0, 50.0, 3.0),
     },
 }
 ROTATION_ALIASES = {
@@ -266,7 +272,7 @@ GIMP API CONTEXT:
 PLANNING RULES:
 - Use the GIMP API CONTEXT as the source of truth for supported operations, parameters, ranges, and safety notes.
 - Choose only operations explicitly marked as "Supported operation" in the retrieved context.
-- The executor currently accepts only these op values: "recolor", "brightness_contrast", "rotate", "flip", or "unsupported".
+- The executor currently accepts only these op values: "recolor", "brightness_contrast", "rotate", "flip", "grayscale", "blur", or "unsupported".
 - If the request is outside the retrieved supported operations, return "op": "unsupported".
 - If the request contains two supported edits, do not mark it unsupported; return a multi-step plan.
 - Do not invent GIMP procedures, operations, or parameters that are not described in the retrieved context.
@@ -286,7 +292,7 @@ Instruction: {instruction}
 
 Output ONLY a valid JSON object:
 {{
-  "op": "recolor" | "brightness_contrast" | "rotate" | "flip" | "unsupported",
+  "op": "recolor" | "brightness_contrast" | "rotate" | "flip" | "grayscale" | "blur" | "unsupported",
   "referent": "the object to edit",
   "cot": "your reasoning",
   "reason": "required only when op is unsupported",
@@ -299,6 +305,7 @@ Output ONLY a valid JSON object:
     "yellow_adjustment": 0.0,
     "brightness": 0.0,
     "contrast": 0.2,
+    "radius": 3.0,
     "rotation": "90_cw",
     "axis": "horizontal"
   }},
@@ -308,8 +315,8 @@ Output ONLY a valid JSON object:
       "edit_params": {{"axis": "horizontal"}}
     }},
     {{
-      "op": "brightness_contrast",
-      "edit_params": {{"brightness": 0.2, "contrast": 0.0}}
+      "op": "blur",
+      "edit_params": {{"radius": 3.0}}
     }}
   ],
   "verify_questions": [

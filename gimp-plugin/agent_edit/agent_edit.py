@@ -255,6 +255,22 @@ def orientation_type(value):
             return getattr(Gimp.OrientationType, name)
     return None
 
+def desaturate_mode():
+    if not hasattr(Gimp, "DesaturateMode"):
+        return 1  # LUMA in older GIMP enum ordering.
+    for name in ("LUMA", "LUMINANCE", "DESATURATE_LUMA", "GIMP_DESATURATE_LUMA"):
+        if hasattr(Gimp.DesaturateMode, name):
+            return getattr(Gimp.DesaturateMode, name)
+    return 1
+
+def layer_mode_replace():
+    if not hasattr(Gimp, "LayerMode"):
+        return None
+    for name in ("REPLACE", "LAYER_MODE_REPLACE", "GIMP_LAYER_MODE_REPLACE", "NORMAL"):
+        if hasattr(Gimp.LayerMode, name):
+            return getattr(Gimp.LayerMode, name)
+    return None
+
 def apply_image_rotate(image, rotation):
     rotate_type = rotation_type(rotation)
     if rotate_type is not None:
@@ -291,6 +307,51 @@ def apply_image_flip(image, axis):
     return run_pdb_procedure('gimp-image-flip', {
         'image': image,
         'flip-type': flip_type,
+    })
+
+def apply_grayscale(layer):
+    mode = desaturate_mode()
+    try:
+        layer.desaturate(mode)
+        print("[EXECUTOR] Applied layer.desaturate")
+        return True
+    except Exception as exc:
+        print(f"[EXECUTOR] layer.desaturate failed: {exc}")
+
+    return run_pdb_procedure('gimp-drawable-desaturate', {
+        'drawable': layer,
+        'desaturate-mode': mode,
+    })
+
+def apply_drawable_filter(layer, operation_name, display_name, properties):
+    if not hasattr(Gimp, "DrawableFilter"):
+        print("[EXECUTOR] Gimp.DrawableFilter is not available")
+        return False
+
+    try:
+        drawable_filter = Gimp.DrawableFilter.new(layer, operation_name, display_name)
+        replace_mode = layer_mode_replace()
+        if replace_mode is not None:
+            drawable_filter.set_blend_mode(replace_mode)
+        drawable_filter.set_opacity(1.0)
+
+        config = drawable_filter.get_config()
+        for key, value in properties.items():
+            config.set_property(key, value)
+
+        drawable_filter.update()
+        layer.merge_filter(drawable_filter)
+        print(f"[EXECUTOR] Applied {operation_name}")
+        return True
+    except Exception as exc:
+        print(f"[EXECUTOR] {operation_name} failed: {exc}")
+        return False
+
+def apply_blur(layer, radius):
+    amount = clamp(float(radius), 0.0, 50.0)
+    return apply_drawable_filter(layer, "gegl:gaussian-blur", "AgentEdit Blur", {
+        "std-dev-x": amount,
+        "std-dev-y": amount,
     })
 
 def call_planner(image_path, instruction, prev_diagnosis=None):
@@ -403,6 +464,25 @@ def execute_step(plan, image, layer):
         ok = apply_image_flip(image, axis)
         if not ok:
             print("[EXECUTOR] Flip operation failed")
+            return False
+
+        return True
+
+    elif op == "grayscale":
+        print("[EXECUTOR] grayscale")
+        ok = apply_grayscale(layer)
+        if not ok:
+            print("[EXECUTOR] Grayscale operation failed")
+            return False
+
+        return True
+
+    elif op == "blur":
+        radius = clamp(float(params.get("radius", 3.0)), 0.0, 50.0)
+        print(f"[EXECUTOR] blur radius={radius}")
+        ok = apply_blur(layer, radius)
+        if not ok:
+            print("[EXECUTOR] Blur operation failed")
             return False
 
         return True
