@@ -57,6 +57,193 @@ def parse_json_response(raw):
     except json.JSONDecodeError as exc:
         raise ValueError(f"Model did not return valid JSON: {raw}") from exc
 
+SUPPORTED_ALTERNATIVES = [
+    "make the image warmer",
+    "make the image cooler",
+    "increase saturation",
+    "increase brightness",
+    "increase contrast",
+    "rotate the image 90 degrees clockwise",
+    "rotate the image 180 degrees",
+    "flip the image horizontally",
+]
+
+PARAM_SPECS = {
+    "recolor": {
+        "hue_shift": (-60.0, 60.0, 0.0),
+        "saturation_change": (-100.0, 100.0, 0.0),
+        "lightness_change": (-100.0, 100.0, 0.0),
+        "red_adjustment": (-60.0, 60.0, 0.0),
+        "yellow_adjustment": (-60.0, 60.0, 0.0),
+    },
+    "brightness_contrast": {
+        "brightness": (-1.0, 1.0, 0.0),
+        "contrast": (-1.0, 1.0, 0.0),
+    },
+}
+ROTATION_ALIASES = {
+    "90_cw": "90_cw",
+    "clockwise": "90_cw",
+    "right": "90_cw",
+    "90_clockwise": "90_cw",
+    "90_ccw": "90_ccw",
+    "counterclockwise": "90_ccw",
+    "counter-clockwise": "90_ccw",
+    "anticlockwise": "90_ccw",
+    "left": "90_ccw",
+    "90_counterclockwise": "90_ccw",
+    "180": "180",
+    "upside_down": "180",
+    "upside-down": "180",
+}
+FLIP_ALIASES = {
+    "horizontal": "horizontal",
+    "horizontally": "horizontal",
+    "left_right": "horizontal",
+    "left-right": "horizontal",
+    "mirror": "horizontal",
+    "mirrored": "horizontal",
+    "vertical": "vertical",
+    "vertically": "vertical",
+    "top_bottom": "vertical",
+    "top-bottom": "vertical",
+    "up_down": "vertical",
+    "up-down": "vertical",
+}
+
+def clamp_number(value, minimum, maximum):
+    return max(minimum, min(maximum, float(value)))
+
+def normalize_unit_interval_param(value, minimum, maximum):
+    number = float(value)
+    if minimum == -1.0 and maximum == 1.0 and abs(number) > 1.0:
+        number /= 100.0
+    return clamp_number(number, minimum, maximum)
+
+def string_list(value):
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if str(item).strip()]
+
+def normalize_rotation(value):
+    key = str(value).strip().lower().replace(" ", "_")
+    if key in ROTATION_ALIASES:
+        return ROTATION_ALIASES[key]
+    raise ValueError(
+        "rotate requires edit_params.rotation to be one of 90_cw, 90_ccw, or 180."
+    )
+
+def normalize_flip_axis(value):
+    key = str(value).strip().lower().replace(" ", "_")
+    if key in FLIP_ALIASES:
+        return FLIP_ALIASES[key]
+    raise ValueError(
+        "flip requires edit_params.axis to be one of horizontal or vertical."
+    )
+
+def unsupported_plan(reason):
+    return {
+        "op": "unsupported",
+        "referent": "",
+        "cot": "",
+        "reason": reason,
+        "supported_alternatives": SUPPORTED_ALTERNATIVES,
+        "edit_params": {},
+        "steps": [],
+        "verify_questions": [],
+    }
+
+def validate_step(plan):
+    op = str(plan.get("op", "")).strip()
+    if op not in PARAM_SPECS and op not in {"rotate", "flip"}:
+        raise ValueError(f"Operation '{op or 'unknown'}' is not supported by the current executor.")
+
+    raw_params = plan.get("edit_params", {})
+    if not isinstance(raw_params, dict):
+        raise ValueError(f"edit_params for '{op}' must be a JSON object.")
+
+    if op == "rotate":
+        unknown_params = sorted(set(raw_params) - {"rotation"})
+        if unknown_params:
+            raise ValueError(
+                f"Unsupported parameter(s) for 'rotate': {', '.join(unknown_params)}"
+            )
+        params = {"rotation": normalize_rotation(raw_params.get("rotation", ""))}
+    elif op == "flip":
+        unknown_params = sorted(set(raw_params) - {"axis"})
+        if unknown_params:
+            raise ValueError(
+                f"Unsupported parameter(s) for 'flip': {', '.join(unknown_params)}"
+            )
+        params = {"axis": normalize_flip_axis(raw_params.get("axis", ""))}
+    else:
+        allowed_params = PARAM_SPECS[op]
+        unknown_params = sorted(set(raw_params) - set(allowed_params))
+        if unknown_params:
+            raise ValueError(
+                f"Unsupported parameter(s) for '{op}': {', '.join(unknown_params)}"
+            )
+
+        params = {}
+        for name, (minimum, maximum, default) in allowed_params.items():
+            params[name] = normalize_unit_interval_param(
+                raw_params.get(name, default), minimum, maximum
+            )
+
+    return {
+        "op": op,
+        "referent": str(plan.get("referent", "")),
+        "cot": str(plan.get("cot", "")),
+        "edit_params": params,
+    }
+
+def normalize_supported_plan(plan, steps):
+    verify_questions = string_list(plan.get("verify_questions"))
+    if not verify_questions:
+        raise ValueError("Supported plans require verification questions.")
+
+    first_step = steps[0]
+    return {
+        "op": first_step["op"],
+        "referent": str(plan.get("referent", first_step.get("referent", ""))),
+        "cot": str(plan.get("cot", "")),
+        "reason": "",
+        "supported_alternatives": [],
+        "edit_params": first_step["edit_params"],
+        "steps": steps,
+        "verify_questions": verify_questions[:3],
+    }
+
+def validate_plan(plan):
+    if not isinstance(plan, dict):
+        raise ValueError("Planner output must be a JSON object.")
+
+    op = str(plan.get("op", "")).strip()
+    if op == "unsupported":
+        reason = str(
+            plan.get(
+                "reason",
+                "This request is outside the currently supported edit operations.",
+            )
+        )
+        alternatives = string_list(plan.get("supported_alternatives")) or SUPPORTED_ALTERNATIVES
+        normalized = unsupported_plan(reason)
+        normalized["supported_alternatives"] = alternatives
+        return normalized
+
+    raw_steps = plan.get("steps")
+    if raw_steps is not None:
+        if not isinstance(raw_steps, list):
+            raise ValueError("steps must be a list when provided.")
+        if len(raw_steps) > 2:
+            raise ValueError("Multi-step plans are limited to two steps.")
+        if raw_steps:
+            steps = [validate_step(step) for step in raw_steps]
+            return normalize_supported_plan(plan, steps)
+
+    step = validate_step(plan)
+    return normalize_supported_plan(plan, [step])
+
 def image_to_base64(filepath):
     with open(filepath, "rb") as f:
         return base64.b64encode(f.read()).decode("utf-8")
@@ -76,16 +263,22 @@ Output a structured JSON plan for editing the image using GIMP.
 GIMP API CONTEXT:
 {gimp_api_context}
 
-IMPORTANT RECOLOR CONVENTIONS:
-- hue_shift is used by the executor as warmth/coolness strength, not literal hue rotation
-- POSITIVE hue_shift adds warmer red/yellow balance while preserving white paper/background
-- NEGATIVE hue_shift adds cooler blue/cyan balance while preserving white paper/background
-- For making an image WARMER: use POSITIVE hue_shift between +20 and +60
-- For making an image COOLER: use NEGATIVE hue_shift between -20 and -60
-- Prefer small saturation/lightness changes; do not recolor white or near-white background areas
-- If a previous attempt tinted the background, reduce the absolute hue_shift and keep saturation_change and lightness_change at 0.0
-- "op" must be ONLY "recolor" or "brightness_contrast"; never invent other op types
-- Use "brightness_contrast" for prompts about brightening, darkening, or contrast
+PLANNING RULES:
+- Use the GIMP API CONTEXT as the source of truth for supported operations, parameters, ranges, and safety notes.
+- Choose only operations explicitly marked as "Supported operation" in the retrieved context.
+- The executor currently accepts only these op values: "recolor", "brightness_contrast", "rotate", "flip", or "unsupported".
+- If the request is outside the retrieved supported operations, return "op": "unsupported".
+- If the request contains two supported edits, do not mark it unsupported; return a multi-step plan.
+- Do not invent GIMP procedures, operations, or parameters that are not described in the retrieved context.
+- For "unsupported", explain why in "reason" and provide supported alternatives.
+- For a prompt that asks for two supported edits, return a multi-step plan with "steps". The executor can run up to two supported steps in sequence.
+- Multi-step plans may contain at most two steps, and each step must use one supported op.
+- Use a single-step plan when the prompt asks for only one edit.
+- For single-step plans, either omit "steps" or include exactly one step. Never output an empty "steps" list.
+- For normal brightness/contrast retries, prefer small parameter adjustments such as 0.05, 0.1, or 0.2.
+- Generate 2 or 3 yes/no verification questions using the verification guidance in the retrieved context.
+- Verification questions should be specific to the requested edit and include preservation of unrelated/background content when relevant.
+- For "unsupported", use an empty verify_questions list.
     
 
 Instruction: {instruction}
@@ -93,9 +286,11 @@ Instruction: {instruction}
 
 Output ONLY a valid JSON object:
 {{
-  "op": "recolor" | "brightness_contrast",
+  "op": "recolor" | "brightness_contrast" | "rotate" | "flip" | "unsupported",
   "referent": "the object to edit",
   "cot": "your reasoning",
+  "reason": "required only when op is unsupported",
+  "supported_alternatives": ["short supported prompt examples, required only when op is unsupported"],
   "edit_params": {{
     "hue_shift": 30.0,
     "saturation_change": 0.0,
@@ -103,11 +298,23 @@ Output ONLY a valid JSON object:
     "red_adjustment": 0.0,
     "yellow_adjustment": 0.0,
     "brightness": 0.0,
-    "contrast": 0.0
+    "contrast": 0.2,
+    "rotation": "90_cw",
+    "axis": "horizontal"
   }},
+  "steps": [
+    {{
+      "op": "flip",
+      "edit_params": {{"axis": "horizontal"}}
+    }},
+    {{
+      "op": "brightness_contrast",
+      "edit_params": {{"brightness": 0.2, "contrast": 0.0}}
+    }}
+  ],
   "verify_questions": [
-    "yes/no question about whether edit succeeded",
-    "yes/no question about background preservation"
+    "specific yes/no question about whether the requested edit succeeded",
+    "specific yes/no question about preservation or quality"
   ]
 }}
 Output ONLY the JSON, no other text."""
@@ -127,7 +334,7 @@ Output ONLY the JSON, no other text."""
         timeout=60,
     )
     raw = response.choices[0].message.content.strip()
-    return parse_json_response(raw)
+    return validate_plan(parse_json_response(raw))
 
 def call_critic(original_path, edited_path, instruction, verify_questions):
     original_b64 = image_to_base64(original_path)
@@ -136,6 +343,18 @@ def call_critic(original_path, edited_path, instruction, verify_questions):
 
     prompt = f"""You are an image editing critic.
 Original instruction: "{instruction}"
+
+Compare the original image and edited image. Judge whether the edit is useful,
+visible, and faithful to the instruction.
+
+Evaluation rubric:
+- Answer yes only when the requested change is visibly present.
+- Fail if the edit changes important unrelated content or visibly damages the image.
+- For background/preservation questions, ignore tiny compression or lighting differences, but fail visible color casts, major brightness shifts, or obvious artifacts.
+- For recolor edits, check both the intended color/tone change and preservation of white or near-white background areas when relevant.
+- For brightness/contrast edits, check that the image is not severely overexposed, underexposed, or flattened.
+- For contrast edits, do not fail merely because the image becomes slightly darker or lighter; fail only for severe clipping, unreadability, artifacts, or an obvious hue/color cast.
+- If a question is ambiguous, answer based on the dominant visible effect.
 
 Answer EACH of these exact questions with yes or no, 
 using the exact question text as the JSON key:
@@ -148,7 +367,7 @@ Output ONLY valid JSON:
     "<exact question 1 text>": "yes or no",
     "<exact question 2 text>": "yes or no"
   }},
-  "diagnosis": "if any answer is no, what specifically went wrong and what parameter to change" 
+  "diagnosis": "if any answer is no, describe what visibly went wrong and suggest a concrete parameter adjustment when possible" 
 }}
 passed must be true only if ALL answers are yes.
 Output ONLY the JSON, no other text."""

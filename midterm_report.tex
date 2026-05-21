@@ -1,0 +1,414 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+\IfFileExists{cvpr.sty}{
+  \usepackage[review]{cvpr}
+}{
+  \usepackage[margin=0.75in]{geometry}
+}
+
+\usepackage{times}
+\usepackage{epsfig}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+
+\title{AgentEdit: Natural-Language Image Editing in GIMP}
+
+\author{
+  {\large \quad Katayoon Kaviani \quad Zixuan Chen \quad Xinyuan Luo \quad Jinzhou Tang}\\[2pt]\\
+  CSE 252 Midterm Demonstration \\
+  {\tt\small k2kaviani@ucsd.edu zic060@ucsd.edu xil325@ucsd.edu jit027@ucsd.edu}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+AgentEdit is a GIMP 3 plug-in that edits images from natural-language
+instructions. The system uses a planner LLM with retrieval-augmented generation
+(RAG) over local GIMP API documentation to produce a structured JSON edit plan.
+A deterministic executor applies only safe, allowlisted GIMP operations, and a
+critic LLM compares the original and edited images to decide whether the edit
+succeeded or should be retried. Our current prototype supports recoloring
+operations such as warmer/cooler tones and saturation changes, as well as
+brightness and contrast edits.
+\end{abstract}
+
+\section{Introduction}
+Image editing programs such as GIMP expose many powerful operations, but users
+must often know the correct menu item, filter, and parameter values. This
+creates a gap between a user's intent, e.g., ``make the image cooler'', and the
+low-level editing commands needed to implement it. AgentEdit explores whether a
+small agentic loop can bridge this gap while keeping execution inside a real
+image editor.
+
+Our goal is not to generate arbitrary new images. Instead, the system translates
+natural language into constrained GIMP operations. This keeps the prototype
+interpretable: the model plans, deterministic code executes, and a critic checks
+the result.
+
+\section{Method Overview}
+AgentEdit is organized as a planner--executor--critic loop. Figure
+\ref{fig:pipeline} summarizes the current architecture.
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.95\textwidth}{!}{
+\begin{tikzpicture}[
+  node distance=1.0cm,
+  box/.style={draw=blue!60!black, rounded corners, thick, align=center,
+              minimum width=2.3cm, minimum height=1.1cm, fill=blue!5},
+  graybox/.style={draw=black!45, rounded corners, thick, align=center,
+                  minimum width=2.3cm, minimum height=1.1cm, fill=black!4},
+  arrow/.style={-Latex, thick, draw=blue!60!black}
+]
+\node[box] (prompt) {User\\Prompt};
+\node[graybox, right=of prompt] (rag) {RAG Retrieval\\GIMP API Docs};
+\node[box, right=of rag] (planner) {Planner\\LLM};
+\node[graybox, right=of planner] (json) {JSON\\Edit Plan};
+\node[box, right=of json] (exec) {Deterministic\\GIMP Executor};
+\node[graybox, right=of exec] (edited) {Edited\\Image};
+\node[box, right=of edited] (critic) {Critic\\LLM};
+
+\draw[arrow] (prompt) -- (rag);
+\draw[arrow] (rag) -- (planner);
+\draw[arrow] (planner) -- (json);
+\draw[arrow] (json) -- (exec);
+\draw[arrow] (exec) -- (edited);
+\draw[arrow] (edited) -- (critic);
+\draw[arrow] (critic.south) to[out=-90,in=-90,looseness=0.8]
+  node[below, align=center] {retry with diagnosis} (planner.south);
+
+\node[below=0.35cm of exec, align=center, text=blue!60!black]
+  {safe allowlisted\\GIMP operations only};
+\end{tikzpicture}}
+\caption{AgentEdit pipeline. The planner uses retrieved GIMP API notes to
+produce a JSON edit plan. The executor is deterministic and only applies
+supported operations. The critic checks the result and can trigger replanning.}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{System Components}
+AgentEdit is divided into four main components. The first component is the GIMP
+plug-in interface, which is responsible for user interaction. It appears as a
+filter inside GIMP, collects the natural-language instruction, saves the current
+image to disk, and displays progress messages during planning, execution, and
+verification.
+
+The second component is the documentation retriever. Rather than relying only
+on model priors, AgentEdit stores a small local documentation corpus under
+\texttt{docs/gimp-api/}. This corpus contains both hand-written notes about the
+project's supported behavior and downloaded pages from the official GIMP API
+documentation. At runtime, the retriever scores document chunks against the
+user instruction and returns the most relevant context to the planner.
+
+The third component is the planner. The planner receives the image, the user
+instruction, optional feedback from a previous failed attempt, and the retrieved
+documentation context. Its output is not Python code; it is a constrained JSON
+plan. This plan states the desired operation, numeric parameter values, and
+yes/no verification questions for the critic.
+
+The fourth component is the critic. The critic receives the original and edited
+images and answers the planner's verification questions. If all answers are yes,
+the edit is accepted. Otherwise, the critic returns a diagnosis describing what
+went wrong, and the planner uses that diagnosis on the next iteration.
+
+\subsection{Planner with RAG}
+The planner runs in \texttt{agent/agent\_script.py}. Given the current image,
+the user instruction, and an optional diagnosis from a previous failed attempt,
+it retrieves relevant documentation through \texttt{agent/rag.py}. The retrieved
+context is inserted into the planner prompt under a \texttt{GIMP API CONTEXT}
+section. The planner must output strict JSON with an operation name, numeric
+parameters, and verification questions.
+
+The current RAG corpus contains curated project notes and downloaded official
+GIMP API pages. Curated notes describe the operations that AgentEdit currently
+supports, while website-derived notes provide API details for procedures such as
+\texttt{Gimp.Drawable.color\_balance},
+\texttt{Gimp.Drawable.hue\_saturation},
+\texttt{Gimp.Drawable.curves\_explicit}, and
+\texttt{Gimp.Drawable.brightness\_contrast}.
+
+\subsection{Deterministic Executor}
+The executor runs inside the GIMP plug-in in
+\texttt{gimp-plugin/agent\_edit/agent\_edit.py}. It does not call an LLM. It
+reads the planner's JSON and dispatches only known operation names. The current
+allowlist contains:
+\begin{itemize}
+  \item \textbf{recolor}: changes warmth/coolness, saturation, and lightness.
+  \item \textbf{brightness\_contrast}: adjusts brightness and contrast.
+\end{itemize}
+Unsupported requests are returned as \texttt{op: unsupported}; the plug-in then
+reports the reason and skips execution.
+
+\subsection{Critic}
+The critic also runs in \texttt{agent/agent\_script.py}. It receives the
+original image, the edited image, the original instruction, and the planner's
+verification questions. It returns a JSON object containing per-question
+yes/no answers, a pass/fail decision, and a diagnosis. If the edit fails, the
+diagnosis is passed back to the planner for another iteration.
+
+\section{Working Prototype}
+The current prototype is a GIMP 3 plug-in exposed through
+\texttt{Filters > Agent > Agent Edit}. The user enters a natural-language
+instruction, the plug-in saves the current image, calls the planner, applies
+the plan, saves the edited image, and invokes the critic. The loop runs for up
+to three iterations.
+
+The implementation is intentionally conservative. The planner is RAG-backed,
+but the executor is not documentation-driven or free-form. This prevents the
+model from calling arbitrary GIMP APIs. Instead, the retrieved documentation
+informs parameter selection and operation choice within a limited set of safe
+tools.
+
+\subsection{Implementation Details}
+The prototype is implemented as a small Python project rather than a large
+agent framework. The GIMP-facing code lives in
+\texttt{gimp-plugin/agent\_edit/agent\_edit.py}. This file defines the GIMP
+procedure, constructs the GTK dialog, saves images, invokes the external agent
+script through subprocess calls, and applies the returned plan to the selected
+drawable.
+
+The LLM-facing code lives in \texttt{agent/agent\_script.py}. It contains two
+entry points: \texttt{plan} and \texttt{critic}. The planner mode loads the
+image, retrieves relevant GIMP documentation, builds the prompt, calls OpenAI,
+and parses the returned JSON. The critic mode loads the original and edited
+images, asks the model to answer the verification questions, and returns a JSON
+pass/fail result. Both modes use retry logic for transient OpenAI errors.
+
+The RAG code lives in \texttt{agent/rag.py}. It recursively reads markdown files
+from \texttt{docs/gimp-api/}, splits them into heading-based chunks, expands a
+few common query aliases, and ranks chunks with lightweight keyword scoring.
+This design avoids extra vector database dependencies while still making the
+planner sensitive to local GIMP documentation.
+
+Official website documentation is fetched by
+\texttt{tools/ingest\_gimp\_docs.py}. This script downloads selected
+\texttt{developer.gimp.org} pages and stores cleaned markdown-like snapshots
+under \texttt{docs/gimp-api/website/}. Keeping these snapshots local makes the
+planner reproducible during demonstrations and avoids requiring web access at
+runtime.
+
+\section{Initial Results and Observations}
+We tested the system on image-editing prompts such as:
+\begin{itemize}
+  \item \texttt{make the image cooler}
+  \item \texttt{make the image warmer}
+  \item \texttt{increase contrast}
+  \item \texttt{remove the ink bottle}
+\end{itemize}
+The first three prompts are within the current operation scope and produce
+structured plans for the executor. The final prompt is outside the current
+scope and is rejected as unsupported rather than producing an unsafe or fake
+edit.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lll}
+\toprule
+Prompt type & Planner op & Current behavior \\
+\midrule
+Warmer/cooler color tone & \texttt{recolor} & supported \\
+Saturation/lightness & \texttt{recolor} & supported \\
+Brightness/contrast & \texttt{brightness\_contrast} & supported \\
+Removal/inpainting & \texttt{unsupported} & rejected safely \\
+Crop/rotate/selection & \texttt{unsupported} & future work \\
+\bottomrule
+\end{tabular}
+}
+\caption{Current operation scope. AgentEdit prioritizes safe, interpretable
+operations over broad but unreliable tool use.}
+\label{tab:scope}
+\end{table}
+
+One important observation is that documentation alone is not sufficient for safe
+execution. For example, website API documentation may describe parameters that
+do not map directly to the installed GIMP procedure configuration. Therefore,
+AgentEdit uses the retrieved docs to guide the planner, but keeps the executor
+limited to tested branches.
+
+\section{Future Work}
+The prototype demonstrates a practical middle ground between natural-language
+editing and deterministic image manipulation. However, its current editing
+vocabulary is intentionally small. The next stage of the project is to increase
+coverage while preserving the same safety property: the LLM may plan, but only
+validated, allowlisted operations may execute.
+
+\subsection{Additional Edit Types}
+The most immediate extension is to add more deterministic tools that are easy
+to verify and unlikely to destroy image content. Geometry operations are a good
+next target:
+\begin{itemize}
+  \item \textbf{Rotate}: support prompts such as ``rotate the image 90 degrees
+  clockwise'' or ``straighten the image slightly.''
+  \item \textbf{Flip}: support horizontal or vertical flipping.
+  \item \textbf{Crop}: support simple rectangular crops, either by percentage
+  or by a user-described region.
+  \item \textbf{Resize/scale}: support prompts such as ``make the image half
+  size'' or ``scale the image to 512 pixels wide.''
+\end{itemize}
+These tools are attractive because their effects are visible and easy for the
+critic to judge. They also have clear parameter schemas: angle, direction,
+crop box, scale factor, width, and height.
+
+We also plan to add more global tone operations. Examples include levels,
+gamma, exposure, and shadows/highlights, depending on which GIMP 3 procedures
+are stable in the installed environment. These tools would extend the current
+brightness/contrast branch and make prompts such as ``recover the dark details''
+or ``make the image less washed out'' possible.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lll}
+\toprule
+Future tool & Example prompt & Main challenge \\
+\midrule
+Rotate & rotate 90 degrees & canvas/layer handling \\
+Crop & crop to the center & region selection \\
+Resize & scale to 512 px & preserving aspect ratio \\
+Levels/gamma & brighten shadows & stable parameters \\
+Selection edit & only change blue ink & robust masks \\
+Multi-edit & cooler and more contrast & sequencing \\
+\bottomrule
+\end{tabular}
+}
+\caption{Planned tool extensions. We prioritize operations with clear
+parameters and visible success criteria before adding harder local edits.}
+\label{tab:future}
+\end{table}
+
+\subsection{Selection-Limited Edits}
+A major limitation of the current system is that most edits are global. For
+example, a prompt such as ``make only the blue ink red'' requires locating a
+region or color class and applying an edit only there. This suggests a future
+selection pipeline:
+\begin{enumerate}
+  \item create a selection using color, region, or mask information;
+  \item apply an existing operation only within the selection;
+  \item clear or restore selection state after execution;
+  \item ask the critic whether the target region changed while the background
+  and unrelated regions were preserved.
+\end{enumerate}
+This is more difficult than global editing because the executor must manage
+GIMP selection state and avoid accidental edits outside the selected region.
+For this reason, selection-limited edits should be added after the JSON schema
+validator is stricter.
+
+\subsection{Multiple Edits in One Prompt}
+The current planner returns a single operation. A natural next step is to
+support compound prompts such as:
+\begin{itemize}
+  \item ``make the image cooler and increase contrast'';
+  \item ``brighten the image, then make the colors more vivid'';
+  \item ``crop to the artwork and slightly increase saturation.''
+\end{itemize}
+This requires changing the planner output from a single JSON object to a list
+of steps:
+\begin{quote}
+\small
+\ttfamily
+\{\\
+\hspace*{0.5em}"steps": [\\
+\hspace*{1.0em}\{"op": "recolor", ...\},\\
+\hspace*{1.0em}\{"op": "brightness\_contrast", ...\}\\
+\hspace*{0.5em}]\\
+\}
+\end{quote}
+The executor would then run each step in order, saving intermediate state if
+needed. The critic would evaluate both per-step goals and the final combined
+result. This is useful because many real editing requests are compositional:
+users rarely think in terms of one isolated filter.
+
+Supporting multi-edit prompts also creates new planning challenges. The system
+must avoid redundant operations, choose an order that makes sense, and decide
+when a later operation might undo an earlier one. For example, applying a strong
+global contrast change after a subtle recolor may change the perceived color
+tone. A future planner should therefore include an explicit ordering rationale
+and the critic should check whether the combined result satisfies the full
+instruction.
+
+\subsection{Validation and Safety}
+Before adding many new tools, we should validate planner JSON more strictly.
+Currently, the executor clamps some values and rejects unknown operations, but
+the planner output is not checked against a formal schema. A stronger validator
+would:
+\begin{itemize}
+  \item reject unknown operations and unknown parameters;
+  \item fill default values for missing parameters;
+  \item clamp numeric values to documented ranges;
+  \item reject unsupported multi-step combinations;
+  \item produce readable error messages for the GIMP UI.
+\end{itemize}
+This validation layer is especially important if future versions support
+multi-step plans or local selections. It also makes the project easier to
+evaluate because planner errors can be separated from executor errors.
+
+\subsection{Evaluation Plan}
+For the final project, we plan to evaluate AgentEdit on a small benchmark of
+image/prompt pairs. Each prompt will be labeled by operation type, expected
+effect, and preservation requirement. Useful metrics include:
+\begin{itemize}
+  \item planner validity: whether the JSON is parseable and in scope;
+  \item execution success: whether the executor completes without error;
+  \item critic pass rate: whether the edited image satisfies verification
+  questions;
+  \item unsupported detection: whether out-of-scope prompts are rejected;
+  \item human preference: whether users prefer the edited image to the original
+  for the requested instruction.
+\end{itemize}
+This evaluation would let us compare the current single-step planner against a
+future multi-step planner and measure whether RAG improves operation selection.
+
+\section{Conclusion}
+AgentEdit is a working GIMP plug-in prototype that combines an LLM planner,
+retrieval over GIMP API documentation, deterministic execution, and LLM-based
+visual critique. The current system supports a small but useful set of edits,
+including recoloring and brightness/contrast adjustments, and rejects
+out-of-scope requests safely. This demonstrates that natural-language image
+editing can be integrated into an existing editor without giving the language
+model unrestricted control over the editing environment.
+
+The main lesson from the midterm prototype is that the separation between
+planning and execution is important. The planner is useful for interpreting
+ambiguous user intent and choosing approximate parameter values, but the actual
+image manipulation should remain explicit and inspectable. RAG improves this
+process by grounding the planner in local GIMP documentation, while the critic
+adds a feedback signal that can expose failures such as weak edits, background
+color shifts, or unsupported requests.
+
+At the same time, the prototype highlights several challenges for the final
+system. Documentation does not always map perfectly to the installed GIMP
+procedure interface, so future tools must be tested carefully. Global edits are
+also easier than local object-specific edits, which will require selections,
+masks, or other region constraints. Finally, many realistic user prompts contain
+multiple requested changes, motivating a future multi-step planning format.
+
+Overall, AgentEdit provides a foundation for safe natural-language control of
+GIMP. The next stage is to broaden the set of supported operations, validate
+planner output more rigorously, and evaluate whether RAG and critic feedback
+lead to more reliable edits over a larger set of images and prompts.
+
+{\small
+\bibliographystyle{ieee_fullname}
+\begin{thebibliography}{9}
+\bibitem{gimpapi}
+GIMP Developer Documentation.
+\newblock Reference for GIMP 3.0 API.
+\newblock \texttt{https://developer.gimp.org/api/3.0/}
+
+\bibitem{gimp}
+The GIMP Development Team.
+\newblock GNU Image Manipulation Program.
+\newblock \texttt{https://www.gimp.org/}
+\end{thebibliography}
+}
+
+\end{document}

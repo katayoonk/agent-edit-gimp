@@ -2,16 +2,38 @@
 
 These notes are useful context for future work, but the executor should not run them until a safe branch is implemented.
 
-## Crop And Rotate
+Supported operation: `unsupported`
+
+Use `unsupported` when the user asks for an edit that is not covered by `recolor`, `brightness_contrast`, `rotate`, or `flip`.
+
+Unsupported examples:
+
+- remove an object
+- add a new object
+- crop the image
+- rotate by arbitrary non-right angles or straighten the image
+- edit only one precise object or region
+- replace text
+- inpaint missing pixels
+- apply masks or selections
+
+For unsupported requests, return a reason and supported alternatives instead of pretending the edit can be done.
+
+Verification guidance:
+
+- Do not produce verification questions for unsupported requests.
+- The plugin skips execution and critic review when `op` is `unsupported`.
+
+## Crop And Arbitrary Rotation
 
 Potential future operations:
 
 - `crop`
-- `rotate`
+- arbitrary-angle rotate / straighten
 
 Useful for prompts such as straighten, rotate, crop, trim, or reframe.
 
-Do not emit these operations yet unless the GIMP executor has an allowlisted branch for them.
+Do not emit these operations yet unless the GIMP executor has an allowlisted branch for them. Right-angle whole-image rotation is supported by `rotate`.
 
 ## Selection And Mask Basics
 

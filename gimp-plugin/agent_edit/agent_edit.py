@@ -228,6 +228,71 @@ def apply_warmth(layer, hue_shift, red_adj, yellow_adj):
 def clamp(value, minimum=-100.0, maximum=100.0):
     return max(minimum, min(maximum, value))
 
+def normalize_unit_interval(value):
+    number = float(value)
+    if abs(number) > 1.0:
+        number /= 100.0
+    return clamp(number, -1.0, 1.0)
+
+def rotation_type(value):
+    candidates = {
+        "90_cw": ("DEGREES90", "ROTATE_DEGREES90", "GIMP_ROTATE_DEGREES90"),
+        "180": ("DEGREES180", "ROTATE_DEGREES180", "GIMP_ROTATE_DEGREES180"),
+        "90_ccw": ("DEGREES270", "ROTATE_DEGREES270", "GIMP_ROTATE_DEGREES270"),
+    }
+    for name in candidates.get(value, ()):
+        if hasattr(Gimp.RotationType, name):
+            return getattr(Gimp.RotationType, name)
+    return None
+
+def orientation_type(value):
+    candidates = {
+        "horizontal": ("HORIZONTAL", "ORIENTATION_HORIZONTAL", "GIMP_ORIENTATION_HORIZONTAL"),
+        "vertical": ("VERTICAL", "ORIENTATION_VERTICAL", "GIMP_ORIENTATION_VERTICAL"),
+    }
+    for name in candidates.get(value, ()):
+        if hasattr(Gimp.OrientationType, name):
+            return getattr(Gimp.OrientationType, name)
+    return None
+
+def apply_image_rotate(image, rotation):
+    rotate_type = rotation_type(rotation)
+    if rotate_type is not None:
+        try:
+            image.rotate(rotate_type)
+            print(f"[EXECUTOR] Applied image.rotate({rotation})")
+            return True
+        except Exception as exc:
+            print(f"[EXECUTOR] image.rotate failed: {exc}")
+
+    if rotate_type is None:
+        print(f"[EXECUTOR] Unknown rotation type: {rotation}")
+        return False
+
+    return run_pdb_procedure('gimp-image-rotate', {
+        'image': image,
+        'rotate-type': rotate_type,
+    })
+
+def apply_image_flip(image, axis):
+    flip_type = orientation_type(axis)
+    if flip_type is not None:
+        try:
+            image.flip(flip_type)
+            print(f"[EXECUTOR] Applied image.flip({axis})")
+            return True
+        except Exception as exc:
+            print(f"[EXECUTOR] image.flip failed: {exc}")
+
+    if flip_type is None:
+        print(f"[EXECUTOR] Unknown flip axis: {axis}")
+        return False
+
+    return run_pdb_procedure('gimp-image-flip', {
+        'image': image,
+        'flip-type': flip_type,
+    })
+
 def call_planner(image_path, instruction, prev_diagnosis=None):
     if not os.path.exists(AGENT_SCRIPT):
         raise FileNotFoundError(f"Agent script not found: {AGENT_SCRIPT}")
@@ -260,6 +325,22 @@ def execute_plan(plan, image):
         print("[EXECUTOR] No layers found")
         return False
     layer = layers[0]
+
+    steps = plan.get("steps")
+    if steps:
+        if not isinstance(steps, list):
+            print("[EXECUTOR] Invalid steps: expected list")
+            return False
+        for index, step in enumerate(steps, start=1):
+            print(f"[EXECUTOR] ---- Step {index}/{len(steps)} ----")
+            if not execute_step(step, image, layer):
+                return False
+        Gimp.displays_flush()
+        return True
+
+    return execute_step(plan, image, layer)
+
+def execute_step(plan, image, layer):
     op = plan.get("op", "recolor")
     params = plan.get("edit_params", {})
 
@@ -285,7 +366,6 @@ def execute_plan(plan, image):
                 'overlap': 0.0,
             })
 
-        Gimp.displays_flush()
         return True
 
     elif op == "remove":
@@ -293,8 +373,8 @@ def execute_plan(plan, image):
         return False
 
     elif op == "brightness_contrast":
-        brightness = clamp(float(params.get("brightness", 0.0)))
-        contrast = clamp(float(params.get("contrast", 0.0)))
+        brightness = normalize_unit_interval(params.get("brightness", 0.0))
+        contrast = normalize_unit_interval(params.get("contrast", 0.0))
         print(f"[EXECUTOR] brightness={brightness} contrast={contrast}")
         ok = run_pdb_procedure('gimp-drawable-brightness-contrast', {
             'drawable': layer,
@@ -305,7 +385,26 @@ def execute_plan(plan, image):
             print("[EXECUTOR] Brightness/contrast operation failed")
             return False
 
-        Gimp.displays_flush()
+        return True
+
+    elif op == "rotate":
+        rotation = str(params.get("rotation", "")).strip()
+        print(f"[EXECUTOR] rotation={rotation}")
+        ok = apply_image_rotate(image, rotation)
+        if not ok:
+            print("[EXECUTOR] Rotate operation failed")
+            return False
+
+        return True
+
+    elif op == "flip":
+        axis = str(params.get("axis", "")).strip()
+        print(f"[EXECUTOR] axis={axis}")
+        ok = apply_image_flip(image, axis)
+        if not ok:
+            print("[EXECUTOR] Flip operation failed")
+            return False
+
         return True
 
     print(f"[EXECUTOR] Unknown op: {op}")
@@ -393,6 +492,18 @@ class AgentEditPlugin(Gimp.PlugIn):
                     except Exception as e:
                         status.set_text(f"Planner error: {e}")
                         print(f"[PLANNER ERROR] {e}")
+                        break
+
+                    if plan.get("op") == "unsupported":
+                        reason = plan.get(
+                            "reason",
+                            "This request is outside the currently supported edit operations."
+                        )
+                        alternatives = plan.get("supported_alternatives", [])
+                        print(f"[AGENT] Unsupported request: {reason}")
+                        if alternatives:
+                            print(f"[AGENT] Supported alternatives: {alternatives}")
+                        status.set_text(f"Unsupported: {reason}")
                         break
 
                     # 2. Executor

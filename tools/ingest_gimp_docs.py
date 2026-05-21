@@ -16,6 +16,8 @@ DEFAULT_URLS = [
     "https://developer.gimp.org/api/3.0/libgimp/method.Drawable.color_balance.html",
     "https://developer.gimp.org/api/3.0/libgimp/method.Drawable.curves_explicit.html",
     "https://developer.gimp.org/api/3.0/libgimp/method.Drawable.hue_saturation.html",
+    "https://developer.gimp.org/api/3.0/libgimp/method.Image.flip.html",
+    "https://developer.gimp.org/api/3.0/libgimp/method.Image.rotate.html",
 ]
 
 
