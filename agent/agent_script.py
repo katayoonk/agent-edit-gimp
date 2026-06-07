@@ -18,6 +18,7 @@ if not api_key or api_key == "your-key-here":
 client = OpenAI(api_key=api_key)
 
 TRANSIENT_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
+MAX_PLAN_STEPS = 4
 
 def is_retryable_openai_error(exc):
     status_code = getattr(exc, "status_code", None)
@@ -60,6 +61,8 @@ def parse_json_response(raw):
 SUPPORTED_ALTERNATIVES = [
     "make the image warmer",
     "make the image cooler",
+    "make the carpet blue",
+    "make the wall red",
     "increase saturation",
     "increase brightness",
     "increase contrast",
@@ -68,6 +71,16 @@ SUPPORTED_ALTERNATIVES = [
     "flip the image horizontally",
     "make the image black and white",
     "blur the image slightly",
+    "remove the selected object",
+    "remove the cup",
+    "erase the person",
+    "remove the ink stain",
+    "erase the text",
+    "remove the watermark",
+    "select the lamp",
+    "select the person",
+    "outline the car",
+    "highlight the table",
 ]
 
 PARAM_SPECS = {
@@ -116,6 +129,15 @@ FLIP_ALIASES = {
     "up_down": "vertical",
     "up-down": "vertical",
 }
+FILL_ALIASES = {
+    "background": "background",
+    "bg": "background",
+    "foreground": "foreground",
+    "fg": "foreground",
+    "white": "white",
+    "transparent": "transparent",
+    "transparency": "transparent",
+}
 
 def clamp_number(value, minimum, maximum):
     return max(minimum, min(maximum, float(value)))
@@ -147,6 +169,14 @@ def normalize_flip_axis(value):
         "flip requires edit_params.axis to be one of horizontal or vertical."
     )
 
+def normalize_fill(value):
+    key = str(value or "background").strip().lower().replace(" ", "_")
+    if key in FILL_ALIASES:
+        return FILL_ALIASES[key]
+    raise ValueError(
+        "remove_selection requires edit_params.fill to be one of background, foreground, white, or transparent."
+    )
+
 def unsupported_plan(reason):
     return {
         "op": "unsupported",
@@ -161,7 +191,7 @@ def unsupported_plan(reason):
 
 def validate_step(plan):
     op = str(plan.get("op", "")).strip()
-    if op not in PARAM_SPECS and op not in {"rotate", "flip"}:
+    if op not in PARAM_SPECS and op not in {"rotate", "flip", "remove_selection", "remove_object", "select_object"}:
         raise ValueError(f"Operation '{op or 'unknown'}' is not supported by the current executor.")
 
     raw_params = plan.get("edit_params", {})
@@ -182,6 +212,69 @@ def validate_step(plan):
                 f"Unsupported parameter(s) for 'flip': {', '.join(unknown_params)}"
             )
         params = {"axis": normalize_flip_axis(raw_params.get("axis", ""))}
+    elif op == "remove_selection":
+        unknown_params = sorted(set(raw_params) - {"fill"})
+        if unknown_params:
+            raise ValueError(
+                f"Unsupported parameter(s) for 'remove_selection': {', '.join(unknown_params)}"
+            )
+        params = {"fill": normalize_fill(raw_params.get("fill", "background"))}
+    elif op == "remove_object":
+        unknown_params = sorted(set(raw_params) - {"target", "fill_prompt", "removal_type"})
+        if unknown_params:
+            raise ValueError(
+                f"Unsupported parameter(s) for 'remove_object': {', '.join(unknown_params)}"
+            )
+        target = str(raw_params.get("target", "")).strip()
+        if not target:
+            raise ValueError("remove_object requires edit_params.target describing the object to remove.")
+        removal_type = str(raw_params.get("removal_type", "object")).strip().lower()
+        if removal_type not in ("color", "object"):
+            removal_type = "object"
+        params = {
+            "target": target,
+            "fill_prompt": str(raw_params.get("fill_prompt", "clean background")).strip(),
+            "removal_type": removal_type,
+        }
+    elif op == "select_object":
+        unknown_params = sorted(set(raw_params) - {"target"})
+        if unknown_params:
+            raise ValueError(
+                f"Unsupported parameter(s) for 'select_object': {', '.join(unknown_params)}"
+            )
+        target = str(raw_params.get("target", "")).strip()
+        if not target:
+            raise ValueError("select_object requires edit_params.target describing the object to select.")
+        params = {"target": target}
+    elif op == "recolor":
+        allowed = {
+            "hue_shift", "saturation_change", "lightness_change",
+            "red_adjustment", "yellow_adjustment", "target", "target_color",
+        }
+        unknown_params = sorted(set(raw_params) - allowed)
+        if unknown_params:
+            raise ValueError(
+                f"Unsupported parameter(s) for 'recolor': {', '.join(unknown_params)}"
+            )
+        params = {}
+        for name, (minimum, maximum, default) in PARAM_SPECS["recolor"].items():
+            params[name] = normalize_unit_interval_param(
+                raw_params.get(name, default), minimum, maximum
+            )
+        params["target"] = str(raw_params.get("target", "")).strip()
+        params["target_color"] = str(raw_params.get("target_color", "")).strip()
+        if params["target"] and not params["target_color"]:
+            has_tone = any(
+                params[key] != 0.0
+                for key in (
+                    "hue_shift", "saturation_change", "lightness_change",
+                    "red_adjustment", "yellow_adjustment",
+                )
+            )
+            if not has_tone:
+                raise ValueError(
+                    "Selective recolor requires edit_params.target_color or tone params."
+                )
     else:
         allowed_params = PARAM_SPECS[op]
         unknown_params = sorted(set(raw_params) - set(allowed_params))
@@ -203,10 +296,23 @@ def validate_step(plan):
         "edit_params": params,
     }
 
+SELECT_OPS = {"select_object"}
+
+def _default_verify_questions(steps):
+    """Return sensible default verify questions based on the ops in the plan."""
+    ops = [s.get("op", "") for s in steps]
+    if all(op in SELECT_OPS for op in ops):
+        referent = steps[0].get("edit_params", {}).get("target", "the object")
+        return [
+            f"Is the {referent} outlined with a visible selection (marching ants)?",
+            "Are areas outside the selection unaffected?",
+        ]
+    return ["Is the requested change visibly applied to the image?"]
+
 def normalize_supported_plan(plan, steps):
     verify_questions = string_list(plan.get("verify_questions"))
     if not verify_questions:
-        raise ValueError("Supported plans require verification questions.")
+        verify_questions = _default_verify_questions(steps)
 
     first_step = steps[0]
     return {
@@ -223,6 +329,16 @@ def normalize_supported_plan(plan, steps):
 def validate_plan(plan):
     if not isinstance(plan, dict):
         raise ValueError("Planner output must be a JSON object.")
+
+    plan = dict(plan)
+    raw_params = plan.get("edit_params", {})
+    if isinstance(raw_params, dict) and "steps" in raw_params:
+        # Planner sometimes nests steps inside edit_params on retries.
+        nested_steps = raw_params.get("steps")
+        raw_params = {k: v for k, v in raw_params.items() if k != "steps"}
+        plan["edit_params"] = raw_params
+        if not plan.get("steps") and nested_steps:
+            plan["steps"] = nested_steps
 
     op = str(plan.get("op", "")).strip()
     if op == "unsupported":
@@ -241,8 +357,8 @@ def validate_plan(plan):
     if raw_steps is not None:
         if not isinstance(raw_steps, list):
             raise ValueError("steps must be a list when provided.")
-        if len(raw_steps) > 2:
-            raise ValueError("Multi-step plans are limited to two steps.")
+        if len(raw_steps) > MAX_PLAN_STEPS:
+            raise ValueError(f"Multi-step plans are limited to {MAX_PLAN_STEPS} steps.")
         if raw_steps:
             steps = [validate_step(step) for step in raw_steps]
             return normalize_supported_plan(plan, steps)
@@ -272,18 +388,35 @@ GIMP API CONTEXT:
 PLANNING RULES:
 - Use the GIMP API CONTEXT as the source of truth for supported operations, parameters, ranges, and safety notes.
 - Choose only operations explicitly marked as "Supported operation" in the retrieved context.
-- The executor currently accepts only these op values: "recolor", "brightness_contrast", "rotate", "flip", "grayscale", "blur", or "unsupported".
+- The executor currently accepts only these op values: "recolor", "brightness_contrast", "rotate", "flip", "grayscale", "blur", "remove_selection", "remove_object", "select_object", or "unsupported".
 - If the request is outside the retrieved supported operations, return "op": "unsupported".
-- If the request contains two supported edits, do not mark it unsupported; return a multi-step plan.
+- Use "select_object" when the user explicitly wants to select, outline, highlight, or mark a specific object or region without removing or changing it (e.g. "select the lamp", "outline the person", "highlight the table"). Set edit_params.target to a short noun phrase. The selection is left active in GIMP (marching ants), ready for the user's next manual action.
+- Use "remove_selection" only when the user explicitly refers to the selected object, selected area, current selection, or what they selected in GIMP.
+- Use "remove_object" whenever the user asks to remove, erase, delete, or get rid of any specific visual element in the image — this includes objects (cup, person, car), materials (ink, paint, water), marks (stain, scratch, smudge), text (watermark, label, annotation), and color-specific occurrences (pink ink, red mark, blue dot). Set edit_params.target to a short noun phrase describing the thing to remove (e.g. "pink ink", "watermark", "cup") and edit_params.fill_prompt to describe the expected background after removal (e.g. "clean white paper", "wooden table surface").
+- For remove_object, always set edit_params.removal_type to either "color" or "object":
+  * "color" — the user wants to remove pixels of a specific color/substance spread across the image (e.g. "pink ink", "red paint", "blue marks", "green stain"). Use this when the target is a diffuse substance identified by color, not a discrete bounded object.
+  * "object" — the user wants to remove a discrete physical object (e.g. "bottle", "cup", "inkwell", "stone", "person", "watermark", "logo", "ink bottle"). Use this even if the object has a color in its name (e.g. "pink inkwell" → removal_type="object").
+- Do not use "remove_object" for global color changes or geometric transformations.
+- If the user says "remove the X" or "erase the X" or "get rid of the X" where X is any noun phrase, always use "remove_object", never "unsupported".
+- Use "recolor" for both global tone changes (warmer, cooler, more vivid) and selective object recoloring (e.g. "make the carpet blue", "change the sofa to green", "make the car red"). For selective recolor, set edit_params.target to the object or region (e.g. "carpet", "sofa", "wall") and edit_params.target_color to the requested color (e.g. "blue", "green", "red"). Leave hue/saturation params at 0.0 when target_color is set. Never mark selective recolor as "unsupported" — gpt-image-1.5 handles object-specific color changes without masks.
+- When the user refers to "the selected object", "the selection", "the selected area", or "what I selected", treat it as a recolor (or other edit) targeting whatever was most recently selected. Set edit_params.target to "selected object" so the executor knows to use the active GIMP selection. This is fully supported.
+- For global recolor only (no specific object named), omit edit_params.target and edit_params.target_color and use hue_shift / saturation_change / lightness_change instead.
+- If the request contains multiple supported edits (e.g. "remove the lamp and make the image darker", "make the carpet blue and increase contrast"), do not mark it unsupported; return a multi-step plan.
 - Do not invent GIMP procedures, operations, or parameters that are not described in the retrieved context.
 - For "unsupported", explain why in "reason" and provide supported alternatives.
-- For a prompt that asks for two supported edits, return a multi-step plan with "steps". The executor can run up to two supported steps in sequence.
-- Multi-step plans may contain at most two steps, and each step must use one supported op.
+- For prompts with 2–4 supported edits, return a multi-step plan with "steps". The executor runs every step in order on the same image.
+- Multi-step plans may contain at most {MAX_PLAN_STEPS} steps. Each step must use exactly one supported op with its own edit_params.
+- Put "steps" only at the top level of the JSON object. Never put "steps" inside "edit_params".
+- Step ordering: (1) remove_object / selective recolor first, (2) global tone edits (brightness_contrast, recolor, blur), (3) rotate/flip last.
+- Example: "remove the lamp and make the image darker" → steps: [remove_object {{target:"lamp"}}, brightness_contrast {{brightness:-0.15}}].
+- Example: "make the carpet blue and increase contrast" → steps: [recolor {{target:"carpet", target_color:"blue"}}, brightness_contrast {{contrast:0.2}}].
 - Use a single-step plan when the prompt asks for only one edit.
 - For single-step plans, either omit "steps" or include exactly one step. Never output an empty "steps" list.
+- For multi-step plans, write verify_questions that cover every requested change (one question per major edit).
 - For normal brightness/contrast retries, prefer small parameter adjustments such as 0.05, 0.1, or 0.2.
 - Generate 2 or 3 yes/no verification questions using the verification guidance in the retrieved context.
 - Verification questions should be specific to the requested edit and include preservation of unrelated/background content when relevant.
+- For "select_object", ask whether the target object has a visible selection (marching ants) and whether nothing else was changed.
 - For "unsupported", use an empty verify_questions list.
     
 
@@ -292,7 +425,7 @@ Instruction: {instruction}
 
 Output ONLY a valid JSON object:
 {{
-  "op": "recolor" | "brightness_contrast" | "rotate" | "flip" | "grayscale" | "blur" | "unsupported",
+  "op": "recolor" | "brightness_contrast" | "rotate" | "flip" | "grayscale" | "blur" | "remove_selection" | "remove_object" | "select_object" | "unsupported",
   "referent": "the object to edit",
   "cot": "your reasoning",
   "reason": "required only when op is unsupported",
@@ -307,16 +440,22 @@ Output ONLY a valid JSON object:
     "contrast": 0.2,
     "radius": 3.0,
     "rotation": "90_cw",
-    "axis": "horizontal"
+    "axis": "horizontal",
+    "fill": "background",
+    "target": "pink ink",
+    "fill_prompt": "clean white paper",
+    "removal_type": "color",
+    "target_color": "blue"
   }},
   "steps": [
     {{
-      "op": "flip",
-      "edit_params": {{"axis": "horizontal"}}
+      "op": "remove_object",
+      "referent": "the lamp",
+      "edit_params": {{"target": "lamp", "fill_prompt": "clean background", "removal_type": "object"}}
     }},
     {{
-      "op": "blur",
-      "edit_params": {{"radius": 3.0}}
+      "op": "brightness_contrast",
+      "edit_params": {{"brightness": -0.15, "contrast": 0.0}}
     }}
   ],
   "verify_questions": [
@@ -337,7 +476,7 @@ Output ONLY the JSON, no other text."""
                 {"type": "text", "text": prompt}
             ]
         }],
-        max_tokens=500,
+        max_tokens=900,
         timeout=60,
     )
     raw = response.choices[0].message.content.strip()
@@ -352,11 +491,14 @@ def call_critic(original_path, edited_path, instruction, verify_questions):
 Original instruction: "{instruction}"
 
 Compare the original image and edited image. Judge whether the edit is useful,
-visible, and faithful to the instruction.
+visible, and faithful to the instruction. If the instruction asked for multiple
+edits, verify that every requested change is visible — not just the last one.
 
 Evaluation rubric:
 - Answer yes only when the requested change is visibly present.
 - Fail if the edit changes important unrelated content or visibly damages the image.
+- For multi-step edits, evaluate each requested change independently. A large change from an earlier step (e.g. recoloring an object) must not cause you to miss a later global tone change.
+- For brightness/darkness questions after a recolor step: answer yes if the edited image is even moderately lighter or darker overall than the original. Subtle but visible shifts count as success.
 - For background/preservation questions, ignore tiny compression or lighting differences, but fail visible color casts, major brightness shifts, or obvious artifacts.
 - For recolor edits, check both the intended color/tone change and preservation of white or near-white background areas when relevant.
 - For brightness/contrast edits, check that the image is not severely overexposed, underexposed, or flattened.

@@ -16,13 +16,24 @@ ALIASES = {
     "blur": ["blurred", "gaussian", "soften"],
     "blurred": ["blur", "gaussian", "soften"],
     "blurry": ["blur", "gaussian", "soften"],
+    "delete": ["remove", "remove_selection", "selected"],
     "brighten": ["brightness", "bright"],
     "brighter": ["brightness", "bright"],
     "cooler": ["cool", "coolness", "blue", "cyan", "recolor"],
+    "carpet": ["recolor", "target"],
+    "change": ["recolor"],
+    "color": ["recolor"],
+    "green": ["recolor"],
+    "red": ["recolor", "warm", "warmer"],
     "contrast": ["contrast", "brightness_contrast"],
     "darker": ["brightness", "dark"],
     "desaturate": ["grayscale", "black"],
     "grayscale": ["desaturate", "black"],
+    "delete": ["remove", "remove_object", "remove_selection"],
+    "erase": ["remove", "remove_object"],
+    "remove": ["delete", "erase", "remove_object", "remove_selection"],
+    "selected": ["remove_selection"],
+    "selection": ["remove_selection"],
     "soften": ["blur", "gaussian"],
     "softer": ["blur", "gaussian", "soften"],
     "warmer": ["warm", "warmth", "red", "yellow", "recolor"],
@@ -89,8 +100,13 @@ def score_chunk(query_tokens, heading, body):
     body_tokens = tokenize(body)
     heading_matches = sum(2 for token in query_tokens if token in heading_tokens)
     body_matches = sum(1 for token in query_tokens if token in body_tokens)
+    supported_op_bonus = sum(
+        4
+        for token in set(query_tokens)
+        if f"supported operation: `{token}`" in body.lower()
+    )
     phrase_bonus = 3 if " ".join(query_tokens) in body.lower() else 0
-    return heading_matches + body_matches + phrase_bonus
+    return heading_matches + body_matches + supported_op_bonus + phrase_bonus
 
 
 def retrieve_gimp_api_context(query, top_k=3, docs_dir=DOCS_DIR):

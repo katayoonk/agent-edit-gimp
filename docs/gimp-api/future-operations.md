@@ -4,18 +4,17 @@ These notes are useful context for future work, but the executor should not run 
 
 Supported operation: `unsupported`
 
-Use `unsupported` when the user asks for an edit that is not covered by `recolor`, `brightness_contrast`, `rotate`, `flip`, `grayscale`, or `blur`.
+Use `unsupported` when the user asks for an edit that is not covered by `recolor`, `brightness_contrast`, `rotate`, `flip`, `grayscale`, `blur`, `remove_selection`, or `remove_object`.
 
 Unsupported examples:
 
-- remove an object
+- resize or crop the image
 - add a new object
 - crop the image
 - rotate by arbitrary non-right angles or straighten the image
 - edit only one precise object or region
 - replace text
 - inpaint missing pixels
-- apply masks or selections
 - sharpen the image
 
 For unsupported requests, return a reason and supported alternatives instead of pretending the edit can be done.
@@ -48,8 +47,8 @@ Useful for prompts such as edit only the text, preserve background, select blue 
 
 Do not emit selection or mask operations yet unless the executor validates and applies the full sequence safely.
 
-## Removal And Inpainting
+## General Object Removal And Inpainting
 
 Potential future operation: `remove`
 
-Object removal requires selection plus fill or inpainting behavior. The current executor does not implement it. For now, unsupported removal requests should fail clearly instead of producing a fake plan.
+General object removal requires object localization plus mask creation or inpainting behavior. The current executor only supports `remove_selection`, where the user manually selects the region in GIMP first. For unselected removal requests, return `unsupported` and ask the user to select the object first.

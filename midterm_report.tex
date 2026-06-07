@@ -245,8 +245,8 @@ The most immediate extension is to add more deterministic tools that are easy
 to verify and unlikely to destroy image content. Geometry operations are a good
 next target:
 \begin{itemize}
-  \item \textbf{Rotate}: support prompts such as ``rotate the image 90 degrees
-  clockwise'' or ``straighten the image slightly.''
+  \item \textbf{Rotate}: support right-angle prompts such as ``rotate the image
+  90 degrees clockwise'' or ``rotate the image 180 degrees.''
   \item \textbf{Flip}: support horizontal or vertical flipping.
   \item \textbf{Crop}: support simple rectangular crops, either by percentage
   or by a user-described region.
@@ -263,6 +263,13 @@ are stable in the installed environment. These tools would extend the current
 brightness/contrast branch and make prompts such as ``recover the dark details''
 or ``make the image less washed out'' possible.
 
+Another near-term direction is to add visually distinctive filter operations
+that are still deterministic. Examples include grayscale conversion, blur,
+sharpening, sepia tone, posterization, and color inversion. These effects are
+useful for demonstrations because success is easy to see, but they still require
+careful documentation of parameter ranges so the planner does not over-apply a
+filter.
+
 \begin{table}[t]
 \centering
 \small
@@ -272,9 +279,14 @@ or ``make the image less washed out'' possible.
 Future tool & Example prompt & Main challenge \\
 \midrule
 Rotate & rotate 90 degrees & canvas/layer handling \\
+Flip & mirror horizontally & orientation mapping \\
+Grayscale & make it black and white & color-mode handling \\
+Blur & soften the image & choosing safe radius \\
+Sharpen/sepia & make it clearer or vintage & avoiding artifacts \\
 Crop & crop to the center & region selection \\
 Resize & scale to 512 px & preserving aspect ratio \\
 Levels/gamma & brighten shadows & stable parameters \\
+Selected removal & remove selected object & fill quality \\
 Selection edit & only change blue ink & robust masks \\
 Multi-edit & cooler and more contrast & sequencing \\
 \bottomrule
@@ -302,11 +314,22 @@ GIMP selection state and avoid accidental edits outside the selected region.
 For this reason, selection-limited edits should be added after the JSON schema
 validator is stricter.
 
+A practical first step toward object removal is selection-based removal. In this
+future version, the user would manually select an object or region in GIMP, and
+the agent would only be allowed to execute prompts such as ``remove the selected
+object'' or ``delete the selected area.'' The executor could check that a
+selection exists, then fill only that selected region. This avoids the harder
+problem of automatic object localization while still moving toward local,
+object-specific editing. General prompts such as ``remove the cup'' would remain
+unsupported until the system has reliable localization, masking, or inpainting.
+
 \subsection{Multiple Edits in One Prompt}
 The current planner returns a single operation. A natural next step is to
 support compound prompts such as:
 \begin{itemize}
   \item ``make the image cooler and increase contrast'';
+  \item ``make it black and white and slightly blurred'';
+  \item ``flip the image horizontally and make it brighter'';
   \item ``brighten the image, then make the colors more vivid'';
   \item ``crop to the artwork and slightly increase saturation.''
 \end{itemize}

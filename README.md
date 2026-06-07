@@ -2,7 +2,7 @@
 
 AgentEdit is a GIMP 3 plugin that edits an open image from a natural-language prompt. It uses an OpenAI planner to create an edit plan, applies the edit in GIMP, then uses an OpenAI critic to verify the result and retry if needed.
 
-Current support includes recoloring, brightness/contrast, rotate, flip, grayscale, blur, and simple two-step combinations.
+Current support includes recoloring, brightness/contrast, rotate, flip, grayscale, blur, selection-based removal, and simple two-step combinations.
 
 ## Requirements
 
@@ -100,6 +100,6 @@ To add a new executable edit type:
 ## Notes for Development
 
 - `.env` is ignored by git; do not commit API keys.
-- The plugin currently supports `recolor`, `brightness_contrast`, `rotate`, `flip`, `grayscale`, and `blur`.
-- Object removal, masking, inpainting, and adding new objects are not implemented yet.
+- The plugin currently supports `recolor`, `brightness_contrast`, `rotate`, `flip`, `grayscale`, `blur`, and `remove_selection`.
+- General object removal, automatic masking, inpainting, and adding new objects are not implemented yet.
 - If the plugin cannot find the project, check `agentdit_debug.txt` in your system temp directory.
